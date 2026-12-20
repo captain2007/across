@@ -804,7 +804,7 @@ export function ChatClient({
                     >
                       <div
                         className={cn(
-                          "relative max-w-[82%] rounded-2xl px-3.5 py-2 text-sm shadow-sm sm:max-w-[70%]",
+                          "relative max-w-[85%] rounded-2xl px-4 py-2.5 text-[15px] shadow-sm sm:max-w-[72%]",
                           isMine
                             ? "rounded-br-md bg-primary text-primary-foreground"
                             : "rounded-bl-md border border-border bg-card text-foreground"
@@ -867,7 +867,7 @@ export function ChatClient({
                               key={emoji}
                               type="button"
                               onClick={() => toggleReaction(msg, emoji)}
-                              className="inline-flex items-center gap-1 rounded-full border border-border bg-card px-2 py-0.5 text-[11px]"
+                              className="inline-flex items-center gap-1.5 rounded-full border border-border bg-card px-2.5 py-1 text-sm shadow-sm"
                             >
                               <span>{emoji}</span>
                               <span className="text-muted-foreground">{count}</span>
@@ -877,13 +877,13 @@ export function ChatClient({
                       )}
 
                       {!msg.deleted_at && (
-                        <div className="mt-0.5 flex items-center gap-1 opacity-0 transition-opacity group-hover:opacity-100 focus-within:opacity-100">
+                        <div className="mt-1 flex items-center gap-1.5 opacity-90 transition-opacity md:opacity-0 md:group-hover:opacity-100 md:focus-within:opacity-100">
                           {QUICK_EMOJIS.slice(0, 3).map((em) => (
                             <button
                               key={em}
                               type="button"
                               onClick={() => toggleReaction(msg, em)}
-                              className="rounded-md px-1 py-0.5 text-xs hover:bg-muted"
+                              className="rounded-lg px-1.5 py-0.5 text-base hover:bg-muted"
                               aria-label={`React ${em}`}
                             >
                               {em}
