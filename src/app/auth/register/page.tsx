@@ -1,4 +1,4 @@
-"use client";
+﻿"use client";
 
 import { useState } from "react";
 import Link from "next/link";
@@ -38,21 +38,29 @@ export default function RegisterPage() {
 
     setLoading(true);
     try {
-      const supabase = createClient();
+      // 1. Server-side check for duplicate username AND duplicate email
+      const checkRes = await fetch("/api/auth/check-availability", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          username: parsed.data.username,
+          email: parsed.data.email,
+        }),
+      });
+      const check = await checkRes.json();
 
-      // Check username availability first for immediate feedback
-      const { data: existing } = await supabase
-        .from("profiles")
-        .select("id")
-        .eq("username", parsed.data.username)
-        .maybeSingle();
-
-      if (existing) {
-        setError("That username is already taken. Please pick another.");
+      if (check.usernameTaken) {
+        setError(`@${parsed.data.username} is already taken. Please choose another username.`);
+        return;
+      }
+      if (check.emailTaken) {
+        setError("An account with this email address already exists. Try signing in instead.");
         return;
       }
 
-      const { error: signUpError } = await supabase.auth.signUp({
+      // 2. Register with Supabase Auth
+      const supabase = createClient();
+      const { data, error: signUpError } = await supabase.auth.signUp({
         email: parsed.data.email,
         password: parsed.data.password,
         options: {
@@ -67,6 +75,11 @@ export default function RegisterPage() {
 
       if (signUpError) {
         setError(signUpError.message);
+        return;
+      }
+
+      if (data.user && Array.isArray(data.user.identities) && data.user.identities.length === 0) {
+        setError("An account with this email address already exists. Try signing in instead.");
         return;
       }
 
@@ -127,16 +140,24 @@ export default function RegisterPage() {
             <label htmlFor="username" className="text-xs font-medium text-muted-foreground">
               Unique username
             </label>
-            <Input
-              id="username"
-              type="text"
-              placeholder="e.g. aarav_chen"
-              value={username}
-              onChange={(e) => setUsername(e.target.value.toLowerCase().replace(/[^a-z0-9_]/g, ""))}
-              minLength={3}
-              maxLength={24}
-              required
-            />
+            <div className="relative flex items-center">
+              <span className="pointer-events-none absolute left-3.5 select-none text-sm font-medium text-muted-foreground">
+                @
+              </span>
+              <Input
+                id="username"
+                type="text"
+                placeholder="aarav_chen"
+                value={username}
+                onChange={(e) =>
+                  setUsername(e.target.value.toLowerCase().replace(/[^a-z0-9_]/g, ""))
+                }
+                className="pl-8"
+                minLength={3}
+                maxLength={24}
+                required
+              />
+            </div>
           </div>
 
           <div className="space-y-1.5">
@@ -202,15 +223,6 @@ export default function RegisterPage() {
               ))}
             </select>
           </div>
-
-          <p className="text-[11px] leading-relaxed text-muted-foreground">
-            By registering, you acknowledge our{" "}
-            <Link href="/privacy" className="text-primary underline">
-              Privacy & Transparency Policy
-            </Link>
-            , including that authorized administrators may access messages for
-            moderation.
-          </p>
 
           <Button type="submit" className="w-full" disabled={loading}>
             {loading && <Loader2 className="h-4 w-4 animate-spin" />}
