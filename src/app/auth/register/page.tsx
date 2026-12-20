@@ -4,7 +4,6 @@ import { useCallback, useState } from "react";
 import Link from "next/link";
 import { CheckCircle2, Loader2 } from "lucide-react";
 import { AcrossLogo } from "@/components/brand/AcrossLogo";
-import { GoogleSignInButton } from "@/components/auth/GoogleSignInButton";
 import { TurnstileWidget } from "@/components/auth/TurnstileWidget";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -132,122 +131,111 @@ export default function RegisterPage() {
           </p>
         </div>
 
-        <div className="space-y-4 rounded-2xl border border-border bg-card p-6">
+        <form
+          onSubmit={handleSubmit}
+          className="space-y-4 rounded-2xl border border-border bg-card p-6"
+        >
           {error && (
             <div className="rounded-xl bg-destructive/10 px-3.5 py-2.5 text-xs text-destructive">
               {error}
             </div>
           )}
 
-          <GoogleSignInButton
-            redirectTo="/chat"
-            label="Sign up with Google"
-            onError={setError}
-          />
-
-          <div className="flex items-center gap-3 text-[11px] uppercase tracking-wider text-muted-foreground">
-            <span className="h-px flex-1 bg-border" />
-            <span>or</span>
-            <span className="h-px flex-1 bg-border" />
+          <div className="space-y-1.5">
+            <label htmlFor="username" className="text-xs font-medium text-muted-foreground">
+              Unique username
+            </label>
+            <div className="relative">
+              <span className="pointer-events-none absolute left-3.5 top-1/2 -translate-y-1/2 text-sm font-medium text-muted-foreground">
+                @
+              </span>
+              <Input
+                id="username"
+                type="text"
+                placeholder="aarav_chen"
+                className="pl-8"
+                value={username}
+                onChange={(e) =>
+                  setUsername(e.target.value.toLowerCase().replace(/[^a-z0-9_]/g, ""))
+                }
+                minLength={3}
+                maxLength={24}
+                required
+              />
+            </div>
           </div>
 
-          <form onSubmit={handleSubmit} className="space-y-4">
-            <div className="space-y-1.5">
-              <label htmlFor="username" className="text-xs font-medium text-muted-foreground">
-                Unique username
-              </label>
-              <div className="relative">
-                <span className="pointer-events-none absolute left-3.5 top-1/2 -translate-y-1/2 text-sm font-medium text-muted-foreground">
-                  @
-                </span>
-                <Input
-                  id="username"
-                  type="text"
-                  placeholder="aarav_chen"
-                  className="pl-8"
-                  value={username}
-                  onChange={(e) =>
-                    setUsername(e.target.value.toLowerCase().replace(/[^a-z0-9_]/g, ""))
-                  }
-                  minLength={3}
-                  maxLength={24}
-                  required
-                />
-              </div>
-            </div>
+          <div className="space-y-1.5">
+            <label htmlFor="displayName" className="text-xs font-medium text-muted-foreground">
+              Display name
+            </label>
+            <Input
+              id="displayName"
+              type="text"
+              placeholder="Your name"
+              value={displayName}
+              onChange={(e) => setDisplayName(e.target.value)}
+              maxLength={50}
+              required
+            />
+          </div>
 
-            <div className="space-y-1.5">
-              <label htmlFor="displayName" className="text-xs font-medium text-muted-foreground">
-                Display name
-              </label>
-              <Input
-                id="displayName"
-                type="text"
-                placeholder="Your name"
-                value={displayName}
-                onChange={(e) => setDisplayName(e.target.value)}
-                maxLength={50}
-                required
-              />
-            </div>
+          <div className="space-y-1.5">
+            <label htmlFor="email" className="text-xs font-medium text-muted-foreground">
+              Email address
+            </label>
+            <Input
+              id="email"
+              type="email"
+              autoComplete="email"
+              placeholder="you@example.com"
+              value={email}
+              onChange={(e) => setEmail(e.target.value)}
+              required
+            />
+          </div>
 
-            <div className="space-y-1.5">
-              <label htmlFor="email" className="text-xs font-medium text-muted-foreground">
-                Email address
-              </label>
-              <Input
-                id="email"
-                type="email"
-                autoComplete="email"
-                placeholder="you@example.com"
-                value={email}
-                onChange={(e) => setEmail(e.target.value)}
-                required
-              />
-            </div>
+          <div className="space-y-1.5">
+            <label htmlFor="password" className="text-xs font-medium text-muted-foreground">
+              Password
+            </label>
+            <Input
+              id="password"
+              type="password"
+              autoComplete="new-password"
+              placeholder="At least 8 characters"
+              value={password}
+              onChange={(e) => setPassword(e.target.value)}
+              minLength={8}
+              required
+            />
+          </div>
 
-            <div className="space-y-1.5">
-              <label htmlFor="password" className="text-xs font-medium text-muted-foreground">
-                Password
-              </label>
-              <Input
-                id="password"
-                type="password"
-                autoComplete="new-password"
-                placeholder="At least 8 characters"
-                value={password}
-                onChange={(e) => setPassword(e.target.value)}
-                minLength={8}
-                required
-              />
-            </div>
+          <div className="space-y-1.5">
+            <label htmlFor="country" className="text-xs font-medium text-muted-foreground">
+              Country / Region
+            </label>
+            <select
+              id="country"
+              value={country}
+              onChange={(e) => setCountry(e.target.value)}
+              className="flex h-10 w-full rounded-xl border border-input bg-background px-3.5 py-2 text-sm text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            >
+              {COUNTRY_OPTIONS.map((c) => (
+                <option key={c.code} value={c.code}>
+                  {c.label}
+                </option>
+              ))}
+            </select>
+          </div>
 
-            <div className="space-y-1.5">
-              <label htmlFor="country" className="text-xs font-medium text-muted-foreground">
-                Country / Region
-              </label>
-              <select
-                id="country"
-                value={country}
-                onChange={(e) => setCountry(e.target.value)}
-                className="flex h-10 w-full rounded-xl border border-input bg-background px-3.5 py-2 text-sm text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-              >
-                {COUNTRY_OPTIONS.map((c) => (
-                  <option key={c.code} value={c.code}>
-                    {c.label}
-                  </option>
-                ))}
-              </select>
-            </div>
+          <TurnstileWidget onVerify={handleVerify} onExpire={handleExpire} />
 
-            <TurnstileWidget onVerify={handleVerify} onExpire={handleExpire} />
-
-            <Button type="submit" className="w-full" disabled={loading}>
-              {loading && <Loader2 className="h-4 w-4 animate-spin" />}
-              Create account
-            </Button>
-          </form>
-        </div>
+          <Button type="submit" className="w-full" disabled={loading}>
+            {loading && <Loader2 className="h-4 w-4 animate-spin" />}
+            Create account
+          </Button>
+        </form>
 
         <p className="text-center text-sm text-muted-foreground">
           Already have an account?{" "}
