@@ -61,7 +61,7 @@ export function AppShell({
       {/* Desktop / Tablet left navigation rail */}
       <aside className="hidden h-full w-[72px] shrink-0 flex-col items-center justify-between border-r border-border bg-card py-4 md:flex lg:w-[220px] lg:items-stretch lg:px-3">
         <div className="flex flex-col gap-6">
-          <Link href="/chat" className="flex justify-center px-2 lg:justify-start">
+          <Link href="/" className="flex justify-center px-2 lg:justify-start">
             <AcrossLogo size={30} showWordmark={false} className="lg:hidden" />
             <AcrossLogo size={28} showWordmark className="hidden lg:inline-flex" />
           </Link>
@@ -180,3 +180,4 @@ export function AppShell({
     </div>
   );
 }
+
