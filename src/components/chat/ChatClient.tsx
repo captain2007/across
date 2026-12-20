@@ -1,4 +1,4 @@
-﻿"use client";
+"use client";
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
@@ -8,21 +8,23 @@ import {
   CheckCheck,
   Clock,
   Copy,
+  ExternalLink,
   Flag,
   Image as ImageIcon,
   Info,
+  Link2,
   Loader2,
   Mic,
   Paperclip,
+  Phone,
   Pin,
-  Repeat2,
   Reply,
   Search,
   Send,
   ShieldBan,
   Smile,
-  Timer,
   Trash2,
+  Video,
   X,
 } from "lucide-react";
 import { Avatar } from "@/components/ui/avatar";
@@ -31,6 +33,11 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { DisappearingMediaCard } from "@/components/media/DisappearingMediaCard";
 import { VoiceRecorder } from "@/components/voice/VoiceRecorder";
+import {
+  CallModal,
+  type CallKind,
+  type CallSignalPayload,
+} from "@/components/call/CallModal";
 import { createClient } from "@/lib/supabase/client";
 import {
   cn,
@@ -51,11 +58,55 @@ import type {
 
 const QUICK_EMOJIS = ["👍", "❤️", "😂", "🙏", "🔥", "🎉"];
 const PAGE_SIZE = 30;
+const URL_REGEX = /https?:\/\/[^\s<>"{}|\\^`[\]]+/gi;
 
 interface ChatClientProps {
   currentUser: Profile;
   initialConversations: Conversation[];
   activeConversationId?: string;
+}
+
+interface ActiveCallState {
+  mode: "outgoing" | "incoming";
+  kind: CallKind;
+  callId: string;
+  initialOffer?: RTCSessionDescriptionInit | null;
+}
+
+function getWallpaperKey(conversationId: string) {
+  return `across:wallpaper:${conversationId}`;
+}
+
+async function fileToCompressedDataUrl(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      const img = new window.Image();
+      img.onload = () => {
+        const maxDim = 1440;
+        let { width, height } = img;
+        if (width > maxDim || height > maxDim) {
+          const ratio = Math.min(maxDim / width, maxDim / height);
+          width = Math.round(width * ratio);
+          height = Math.round(height * ratio);
+        }
+        const canvas = document.createElement("canvas");
+        canvas.width = width;
+        canvas.height = height;
+        const ctx = canvas.getContext("2d");
+        if (!ctx) {
+          resolve(String(reader.result));
+          return;
+        }
+        ctx.drawImage(img, 0, 0, width, height);
+        resolve(canvas.toDataURL("image/jpeg", 0.78));
+      };
+      img.onerror = () => reject(new Error("Could not read image."));
+      img.src = String(reader.result);
+    };
+    reader.onerror = () => reject(new Error("Could not load file."));
+    reader.readAsDataURL(file);
+  });
 }
 
 export function ChatClient({
@@ -88,22 +139,48 @@ export function ChatClient({
   const [uploading, setUploading] = useState(false);
   const [uploadError, setUploadError] = useState<string | null>(null);
 
+  const [wallpaper, setWallpaper] = useState<string | null>(null);
+  const [wallpaperError, setWallpaperError] = useState<string | null>(null);
+
   const [onlineIds, setOnlineIds] = useState<Set<string>>(new Set());
-  const [typingPeerName, setTypingPeerName] = useState<string | null>(null);
+  const [typingName, setTypingName] = useState<string | null>(null);
   const [reportOpen, setReportOpen] = useState(false);
   const [reportReason, setReportReason] = useState("Harassment or spam");
 
+  const [activeCall, setActiveCall] = useState<ActiveCallState | null>(null);
+  const [incomingSignal, setIncomingSignal] =
+    useState<CallSignalPayload | null>(null);
+
   const bottomRef = useRef<HTMLDivElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
-  const typingStopRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const peerTypingExpireRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const lastTypingSentRef = useRef<number>(0);
-  const realtimeChannelRef = useRef<ReturnType<typeof supabase.channel> | null>(
+  const wallpaperInputRef = useRef<HTMLInputElement | null>(null);
+  const typingTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const remoteTypingTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(
+    null
+  );
+  const presenceChannelRef = useRef<ReturnType<typeof supabase.channel> | null>(
+    null
+  );
+  const callChannelRef = useRef<ReturnType<typeof supabase.channel> | null>(
     null
   );
 
   const activeConversation = conversations.find((c) => c.id === selectedId);
   const peer = activeConversation?.other_member;
+
+  // Load saved local wallpaper for active conversation
+  useEffect(() => {
+    if (!selectedId) {
+      setWallpaper(null);
+      return;
+    }
+    try {
+      const saved = localStorage.getItem(getWallpaperKey(selectedId));
+      setWallpaper(saved);
+    } catch {
+      setWallpaper(null);
+    }
+  }, [selectedId]);
 
   const filteredConversations = conversations.filter((c) => {
     const q = convSearch.trim().toLowerCase();
@@ -118,6 +195,41 @@ export function ChatClient({
     if (!q) return messages;
     return messages.filter((m) => (m.body ?? "").toLowerCase().includes(q));
   }, [messages, msgSearch]);
+
+  // Normal (keep_in_chat) media ONLY — exclude view_once and allow_replay
+  const sharedNormalMedia = useMemo(() => {
+    const items: Array<{ attachment: MessageAttachment; isMine: boolean }> = [];
+    for (const m of messages) {
+      if (m.deleted_at || !m.attachments) continue;
+      for (const att of m.attachments) {
+        if (att.disappearing_mode === "keep_in_chat") {
+          items.push({
+            attachment: att,
+            isMine: m.sender_id === currentUser.id,
+          });
+        }
+      }
+    }
+    return items.reverse();
+  }, [messages, currentUser.id]);
+
+  // Extracted links from non-deleted text messages
+  const sharedLinks = useMemo(() => {
+    const seen = new Set<string>();
+    const list: Array<{ url: string; createdAt: string }> = [];
+    for (const m of [...messages].reverse()) {
+      if (m.deleted_at || !m.body) continue;
+      const matches = m.body.match(URL_REGEX);
+      if (!matches) continue;
+      for (const url of matches) {
+        if (!seen.has(url)) {
+          seen.add(url);
+          list.push({ url, createdAt: m.created_at });
+        }
+      }
+    }
+    return list;
+  }, [messages]);
 
   const loadMessages = useCallback(
     async (convId: string, before?: string) => {
@@ -162,7 +274,6 @@ export function ChatClient({
   useEffect(() => {
     if (!selectedId) {
       setMessages([]);
-      setTypingPeerName(null);
       return;
     }
     loadMessages(selectedId);
@@ -179,9 +290,6 @@ export function ChatClient({
         },
         async (payload) => {
           const newMsg = payload.new as Message;
-          if (newMsg.sender_id !== currentUser.id) {
-            setTypingPeerName(null);
-          }
           let attachments: MessageAttachment[] = [];
           if (newMsg.type !== "text" && newMsg.type !== "system") {
             const { data: att } = await supabase
@@ -195,7 +303,8 @@ export function ChatClient({
             const withoutTemp = prev.filter(
               (m) =>
                 m.id !== newMsg.id &&
-                (!newMsg.client_temp_id || m.client_temp_id !== newMsg.client_temp_id)
+                (!newMsg.client_temp_id ||
+                  m.client_temp_id !== newMsg.client_temp_id)
             );
             return [...withoutTemp, { ...newMsg, attachments, reactions: [] }];
           });
@@ -243,7 +352,9 @@ export function ChatClient({
                 m.id === oldR.message_id
                   ? {
                       ...m,
-                      reactions: (m.reactions ?? []).filter((r) => r.id !== oldR.id),
+                      reactions: (m.reactions ?? []).filter(
+                        (r) => r.id !== oldR.id
+                      ),
                     }
                   : m
               )
@@ -253,53 +364,76 @@ export function ChatClient({
       )
       .subscribe();
 
-    // Presence (online/offline) + Broadcast (instant Instagram-style typing indicator)
-    const liveChannel = supabase.channel(`live:${selectedId}`, {
-      config: {
-        presence: { key: currentUser.id },
-        broadcast: { self: false },
-      },
+    // Presence + instant Broadcast typing channel
+    const presenceChannel = supabase.channel(`presence:${selectedId}`, {
+      config: { presence: { key: currentUser.id } },
     });
-
-    liveChannel
+    presenceChannel
       .on("presence", { event: "sync" }, () => {
-        const state = liveChannel.presenceState();
+        const state = presenceChannel.presenceState();
         setOnlineIds(new Set(Object.keys(state)));
       })
       .on("broadcast", { event: "typing" }, ({ payload }) => {
-        if (!payload || payload.userId === currentUser.id) return;
-        if (peerTypingExpireRef.current) {
-          clearTimeout(peerTypingExpireRef.current);
-        }
-        if (payload.typing) {
-          setTypingPeerName(payload.name || "Typing");
-          setTimeout(() => {
-            bottomRef.current?.scrollIntoView({ behavior: "smooth" });
-          }, 40);
-          peerTypingExpireRef.current = setTimeout(() => {
-            setTypingPeerName(null);
-          }, 3000);
+        const data = payload as {
+          userId?: string;
+          name?: string;
+          typing?: boolean;
+        };
+        if (!data || data.userId === currentUser.id) return;
+        if (data.typing) {
+          setTypingName(data.name || "Typing");
+          if (remoteTypingTimeoutRef.current) {
+            clearTimeout(remoteTypingTimeoutRef.current);
+          }
+          remoteTypingTimeoutRef.current = setTimeout(() => {
+            setTypingName(null);
+          }, 2600);
         } else {
-          setTypingPeerName(null);
+          setTypingName(null);
         }
       })
       .subscribe(async (status) => {
         if (status === "SUBSCRIBED") {
-          await liveChannel.track({ online_at: new Date().toISOString() });
+          await presenceChannel.track({ name: currentUser.display_name });
         }
       });
+    presenceChannelRef.current = presenceChannel;
 
-    realtimeChannelRef.current = liveChannel;
+    // WebRTC call signaling channel
+    const callChannel = supabase.channel(`call:${selectedId}`, {
+      config: { broadcast: { self: false } },
+    });
+    callChannel
+      .on("broadcast", { event: "signal" }, ({ payload }) => {
+        const sig = payload as CallSignalPayload;
+        if (!sig || sig.fromId === currentUser.id) return;
+        if (sig.type === "offer") {
+          setActiveCall({
+            mode: "incoming",
+            kind: sig.kind,
+            callId: sig.callId,
+            initialOffer: sig.sdp ?? null,
+          });
+          setIncomingSignal(sig);
+        } else {
+          setIncomingSignal(sig);
+        }
+      })
+      .subscribe();
+    callChannelRef.current = callChannel;
 
     return () => {
-      if (typingStopRef.current) clearTimeout(typingStopRef.current);
-      if (peerTypingExpireRef.current) clearTimeout(peerTypingExpireRef.current);
       supabase.removeChannel(msgChannel);
-      supabase.removeChannel(liveChannel);
-      realtimeChannelRef.current = null;
-      setTypingPeerName(null);
+      supabase.removeChannel(presenceChannel);
+      supabase.removeChannel(callChannel);
+      presenceChannelRef.current = null;
+      callChannelRef.current = null;
+      if (remoteTypingTimeoutRef.current) {
+        clearTimeout(remoteTypingTimeoutRef.current);
+      }
+      setTypingName(null);
     };
-  }, [selectedId, supabase, loadMessages, currentUser.id]);
+  }, [selectedId, supabase, loadMessages, currentUser.id, currentUser.display_name]);
 
   // Keep conversation list live
   useEffect(() => {
@@ -328,8 +462,8 @@ export function ChatClient({
     };
   }, [supabase]);
 
-  function sendTypingSignal(isTyping: boolean) {
-    realtimeChannelRef.current?.send({
+  function broadcastTyping(isTyping: boolean) {
+    presenceChannelRef.current?.send({
       type: "broadcast",
       event: "typing",
       payload: {
@@ -342,18 +476,54 @@ export function ChatClient({
 
   function handleDraftChange(value: string) {
     setDraft(value);
-    const hasText = value.trim().length > 0;
-    const now = Date.now();
-    if (hasText && now - lastTypingSentRef.current > 900) {
-      lastTypingSentRef.current = now;
-      sendTypingSignal(true);
-    } else if (!hasText) {
-      sendTypingSignal(false);
+    broadcastTyping(value.trim().length > 0);
+    if (typingTimeoutRef.current) clearTimeout(typingTimeoutRef.current);
+    typingTimeoutRef.current = setTimeout(() => broadcastTyping(false), 1800);
+  }
+
+  function sendCallSignal(payload: CallSignalPayload) {
+    callChannelRef.current?.send({
+      type: "broadcast",
+      event: "signal",
+      payload,
+    });
+  }
+
+  function startCall(kind: CallKind) {
+    if (!peer || !selectedId) return;
+    setActiveCall({
+      mode: "outgoing",
+      kind,
+      callId: `${selectedId}-${Date.now()}`,
+      initialOffer: null,
+    });
+  }
+
+  async function handleWallpaperChange(
+    e: React.ChangeEvent<HTMLInputElement>
+  ) {
+    const file = e.target.files?.[0];
+    e.target.value = "";
+    if (!file || !selectedId) return;
+    setWallpaperError(null);
+    try {
+      const dataUrl = await fileToCompressedDataUrl(file);
+      localStorage.setItem(getWallpaperKey(selectedId), dataUrl);
+      setWallpaper(dataUrl);
+    } catch {
+      setWallpaperError("Could not save image locally (try a smaller image).");
     }
-    if (typingStopRef.current) clearTimeout(typingStopRef.current);
-    if (hasText) {
-      typingStopRef.current = setTimeout(() => sendTypingSignal(false), 2000);
+  }
+
+  function handleWallpaperReset() {
+    if (!selectedId) return;
+    try {
+      localStorage.removeItem(getWallpaperKey(selectedId));
+    } catch {
+      // ignore
     }
+    setWallpaper(null);
+    setWallpaperError(null);
   }
 
   async function handleSendText(e: React.FormEvent) {
@@ -362,7 +532,7 @@ export function ChatClient({
 
     const text = draft.trim();
     setDraft("");
-    sendTypingSignal(false);
+    broadcastTyping(false);
 
     if (editingMsg) {
       const targetId = editingMsg.id;
@@ -448,7 +618,6 @@ export function ChatClient({
   ) {
     if (!selectedId) return;
     setUploadError(null);
-    setShowMediaMenu(false);
     const check = validateMediaFile(rawFile, mediaKind);
     if (!check.valid) {
       setUploadError(check.error || "Invalid file.");
@@ -496,7 +665,8 @@ export function ChatClient({
         .select("*")
         .single();
 
-      if (msgErr || !msg) throw new Error(msgErr?.message || "Message creation failed.");
+      if (msgErr || !msg)
+        throw new Error(msgErr?.message || "Message creation failed.");
 
       const maxViews =
         disappearingMode === "view_once"
@@ -518,7 +688,6 @@ export function ChatClient({
         max_views: maxViews,
       });
 
-      setDisappearingMode("keep_in_chat");
       await loadMessages(selectedId);
     } catch (err) {
       setUploadError(err instanceof Error ? err.message : "Upload failed.");
@@ -537,12 +706,6 @@ export function ChatClient({
       ? "voice"
       : "image";
     await uploadAndSendMedia(file, kind);
-  }
-
-  function pickMediaWithMode(mode: DisappearingMode) {
-    setDisappearingMode(mode);
-    setShowMediaMenu(false);
-    fileInputRef.current?.click();
   }
 
   async function toggleReaction(message: Message, emoji: string) {
@@ -599,6 +762,172 @@ export function ChatClient({
 
   const peerOnline = peer ? onlineIds.has(peer.id) || peer.is_online : false;
 
+  const infoContent = peer ? (
+    <div className="flex h-full flex-col overflow-y-auto p-5">
+      <div className="mb-3 flex items-center justify-between lg:hidden">
+        <span className="text-sm font-semibold">Info</span>
+        <Button
+          variant="ghost"
+          size="icon"
+          onClick={() => setShowInfo(false)}
+          aria-label="Close info"
+        >
+          <X className="h-4 w-4" />
+        </Button>
+      </div>
+
+      <div className="flex flex-col items-center text-center">
+        <Avatar
+          src={peer.avatar_url}
+          name={peer.display_name}
+          size="xl"
+          online={peerOnline}
+        />
+        <h3 className="mt-3 text-base font-semibold">{peer.display_name}</h3>
+        <p className="text-xs text-muted-foreground">@{peer.username}</p>
+        <Badge className="mt-2">{getCountryLabel(peer.country)}</Badge>
+        {peer.bio ? (
+          <p className="mt-3 text-xs leading-relaxed text-muted-foreground">
+            {peer.bio}
+          </p>
+        ) : (
+          <p className="mt-3 text-xs italic text-muted-foreground">No bio yet</p>
+        )}
+      </div>
+
+      {/* Chat Wallpaper (Local) */}
+      <div className="mt-6 space-y-2 border-t border-border pt-4">
+        <p className="text-[11px] font-medium uppercase tracking-wider text-muted-foreground">
+          Chat Background
+        </p>
+        <input
+          ref={wallpaperInputRef}
+          type="file"
+          accept="image/jpeg,image/png,image/webp"
+          onChange={handleWallpaperChange}
+          className="hidden"
+        />
+        <div className="flex gap-2">
+          <Button
+            variant="outline"
+            size="sm"
+            className="flex-1 justify-center"
+            onClick={() => wallpaperInputRef.current?.click()}
+          >
+            <ImageIcon className="h-4 w-4" />
+            Choose image
+          </Button>
+          {wallpaper && (
+            <Button
+              variant="ghost"
+              size="sm"
+              onClick={handleWallpaperReset}
+            >
+              Reset
+            </Button>
+          )}
+        </div>
+        {wallpaperError && (
+          <p className="text-[11px] text-destructive">{wallpaperError}</p>
+        )}
+      </div>
+
+      {/* Shared Normal Media (keep_in_chat only) */}
+      <div className="mt-6 space-y-2.5 border-t border-border pt-4">
+        <div className="flex items-center justify-between">
+          <p className="text-[11px] font-medium uppercase tracking-wider text-muted-foreground">
+            Media
+          </p>
+          <span className="text-[11px] text-muted-foreground">
+            {sharedNormalMedia.length}
+          </span>
+        </div>
+        {sharedNormalMedia.length === 0 ? (
+          <p className="text-xs text-muted-foreground">No saved media yet.</p>
+        ) : (
+          <div className="space-y-2">
+            {sharedNormalMedia.map(({ attachment, isMine }) => (
+              <DisappearingMediaCard
+                key={attachment.id}
+                attachment={attachment}
+                isMine={isMine}
+              />
+            ))}
+          </div>
+        )}
+      </div>
+
+      {/* Shared Links */}
+      <div className="mt-6 space-y-2 border-t border-border pt-4">
+        <div className="flex items-center justify-between">
+          <p className="text-[11px] font-medium uppercase tracking-wider text-muted-foreground">
+            Links
+          </p>
+          <span className="text-[11px] text-muted-foreground">
+            {sharedLinks.length}
+          </span>
+        </div>
+        {sharedLinks.length === 0 ? (
+          <p className="text-xs text-muted-foreground">No links shared yet.</p>
+        ) : (
+          <div className="space-y-1.5">
+            {sharedLinks.map((item) => (
+              <a
+                key={item.url}
+                href={item.url}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="flex items-center gap-2 rounded-lg border border-border bg-muted/40 px-2.5 py-2 text-xs text-foreground transition-colors hover:bg-muted"
+              >
+                <Link2 className="h-3.5 w-3.5 shrink-0 text-primary" />
+                <span className="truncate flex-1">{item.url}</span>
+                <ExternalLink className="h-3 w-3 shrink-0 text-muted-foreground" />
+              </a>
+            ))}
+          </div>
+        )}
+      </div>
+
+      {/* Safety */}
+      <div className="mt-6 space-y-2 border-t border-border pt-4">
+        <p className="text-[11px] font-medium uppercase tracking-wider text-muted-foreground">
+          Safety
+        </p>
+        <Button
+          variant="outline"
+          size="sm"
+          className="w-full justify-start"
+          onClick={handleBlockPeer}
+        >
+          <ShieldBan className="h-4 w-4" />
+          Block @{peer.username}
+        </Button>
+        <Button
+          variant="outline"
+          size="sm"
+          className="w-full justify-start text-destructive"
+          onClick={() => setReportOpen((v) => !v)}
+        >
+          <Flag className="h-4 w-4" />
+          Report account
+        </Button>
+
+        {reportOpen && (
+          <div className="mt-2 space-y-2 rounded-xl border border-border p-3">
+            <Input
+              value={reportReason}
+              onChange={(e) => setReportReason(e.target.value)}
+              className="h-8 text-xs"
+            />
+            <Button size="sm" className="w-full" onClick={handleReportPeer}>
+              Submit report
+            </Button>
+          </div>
+        )}
+      </div>
+    </div>
+  ) : null;
+
   return (
     <div className="flex h-full min-h-0 flex-1 overflow-hidden">
       {/* Conversation Sidebar */}
@@ -611,7 +940,7 @@ export function ChatClient({
         <div className="safe-top border-b border-border px-4 py-3">
           <div className="flex items-center justify-between">
             <h1 className="text-lg font-semibold tracking-tight">Chats</h1>
-            <Link href="/discover">
+            <Link href="/discover" prefetch={true}>
               <Button variant="ghost" size="sm">
                 New chat
               </Button>
@@ -633,7 +962,8 @@ export function ChatClient({
             <div className="flex h-full flex-col items-center justify-center px-6 text-center">
               <p className="text-sm font-medium">No conversations yet</p>
               <p className="mt-1 text-xs text-muted-foreground">
-                Discover users by username and send a message request to start chatting.
+                Discover users by username and send a message request to start
+                chatting.
               </p>
               <Link href="/discover" className="mt-4">
                 <Button size="sm">Find people</Button>
@@ -647,15 +977,18 @@ export function ChatClient({
                 <Link
                   key={conv.id}
                   href={`/chat/${conv.id}`}
+                  prefetch={true}
                   className={cn(
-                    "flex items-center gap-3 border-b border-border/50 px-4 py-3 transition-colors",
+                    "flex items-center gap-3 border-b border-border/50 px-4 py-3 transition-colors active:bg-accent/60",
                     active ? "bg-accent/70" : "hover:bg-muted/60"
                   )}
                 >
                   <Avatar
                     src={other?.avatar_url}
                     name={other?.display_name || "User"}
-                    online={other ? onlineIds.has(other.id) || other.is_online : false}
+                    online={
+                      other ? onlineIds.has(other.id) || other.is_online : false
+                    }
                   />
                   <div className="min-w-0 flex-1">
                     <div className="flex items-center justify-between gap-2">
@@ -691,43 +1024,65 @@ export function ChatClient({
             </div>
             <h2 className="mt-4 text-lg font-semibold">Select a conversation</h2>
             <p className="mt-1 max-w-xs text-sm text-muted-foreground">
-              Choose an accepted connection from the left or search for someone new in Discover.
+              Choose an accepted connection from the left or search for someone
+              new in Discover.
             </p>
           </div>
         ) : (
           <>
             {/* Chat Header */}
-            <header className="safe-top flex h-16 shrink-0 items-center justify-between border-b border-border bg-card px-3 sm:px-4">
-              <div className="flex min-w-0 items-center gap-2.5">
+            <header className="safe-top flex h-16 shrink-0 items-center justify-between border-b border-border bg-card px-2.5 sm:px-4">
+              <div className="flex min-w-0 items-center gap-2">
                 <Link
                   href="/chat"
-                  className="inline-flex h-9 w-9 items-center justify-center rounded-xl hover:bg-muted md:hidden"
+                  className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-xl hover:bg-muted md:hidden"
                   aria-label="Back to chats"
                 >
                   <ArrowLeft className="h-5 w-5" />
                 </Link>
-                <Avatar
-                  src={peer?.avatar_url}
-                  name={peer?.display_name || "User"}
-                  online={peerOnline}
-                />
-                <div className="min-w-0">
-                  <p className="truncate text-sm font-semibold">
-                    {peer?.display_name || "Connection"}
-                  </p>
-                  <p className="truncate text-[11px] text-muted-foreground">
-                    {typingPeerName ? (
-                      <span className="font-medium text-primary">Typing…</span>
-                    ) : peer ? (
-                      formatLastSeen(peer.last_seen, peerOnline)
-                    ) : (
-                      "Connected"
-                    )}
-                  </p>
-                </div>
+                <button
+                  type="button"
+                  onClick={() => setShowInfo(true)}
+                  className="flex min-w-0 items-center gap-2.5 rounded-xl px-1.5 py-1 text-left transition-colors hover:bg-muted/70"
+                  aria-label="Open chat info"
+                >
+                  <Avatar
+                    src={peer?.avatar_url}
+                    name={peer?.display_name || "User"}
+                    online={peerOnline}
+                  />
+                  <div className="min-w-0">
+                    <p className="truncate text-sm font-semibold">
+                      {peer?.display_name || "Connection"}
+                    </p>
+                    <p className="truncate text-[11px] text-muted-foreground">
+                      {typingName
+                        ? "Typing…"
+                        : peer
+                        ? formatLastSeen(peer.last_seen, peerOnline)
+                        : "Connected"}
+                    </p>
+                  </div>
+                </button>
               </div>
 
-              <div className="flex items-center gap-1">
+              <div className="flex shrink-0 items-center gap-0.5 sm:gap-1">
+                <Button
+                  variant="ghost"
+                  size="icon"
+                  onClick={() => startCall("audio")}
+                  aria-label="Voice call"
+                >
+                  <Phone className="h-4 w-4" />
+                </Button>
+                <Button
+                  variant="ghost"
+                  size="icon"
+                  onClick={() => startCall("video")}
+                  aria-label="Video call"
+                >
+                  <Video className="h-4 w-4" />
+                </Button>
                 <Button
                   variant="ghost"
                   size="icon"
@@ -768,199 +1123,235 @@ export function ChatClient({
               </div>
             )}
 
-            {/* Message Stream */}
-            <div className="flex-1 overflow-y-auto px-3 py-4 sm:px-5">
-              {hasMore && (
-                <div className="mb-4 flex justify-center">
-                  <Button
-                    variant="outline"
-                    size="sm"
-                    onClick={() => loadMessages(activeConversation.id, messages[0]?.created_at)}
-                    disabled={loadingMsgs}
-                  >
-                    {loadingMsgs ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : null}
-                    Load earlier messages
-                  </Button>
-                </div>
+            {/* Message Stream with Optional Local Wallpaper */}
+            <div
+              className="relative flex-1 overflow-y-auto px-3 py-4 sm:px-5"
+              style={
+                wallpaper
+                  ? {
+                      backgroundImage: `url(${wallpaper})`,
+                      backgroundSize: "cover",
+                      backgroundPosition: "center",
+                    }
+                  : undefined
+              }
+            >
+              {wallpaper && (
+                <div className="pointer-events-none absolute inset-0 bg-background/55 backdrop-blur-[1px]" />
               )}
 
-              <div className="mx-auto flex max-w-3xl flex-col gap-2">
-                {visibleMessages.map((msg) => {
-                  const isMine = msg.sender_id === currentUser.id;
-                  const groupedReactions = (msg.reactions ?? []).reduce<
-                    Record<string, number>
-                  >((acc, r) => {
-                    acc[r.emoji] = (acc[r.emoji] ?? 0) + 1;
-                    return acc;
-                  }, {});
-
-                  return (
-                    <div
-                      key={msg.id}
-                      className={cn(
-                        "group flex flex-col",
-                        isMine ? "items-end" : "items-start"
-                      )}
-                    >
-                      <div
-                        className={cn(
-                          "relative max-w-[85%] rounded-2xl px-4 py-2.5 text-[15px] shadow-sm sm:max-w-[72%]",
-                          isMine
-                            ? "rounded-br-md bg-primary text-primary-foreground"
-                            : "rounded-bl-md border border-border bg-card text-foreground"
-                        )}
-                      >
-                        {msg.is_pinned && (
-                          <div className="mb-1 flex items-center gap-1 text-[10px] opacity-80">
-                            <Pin className="h-3 w-3" /> Pinned
-                          </div>
-                        )}
-
-                        {msg.deleted_at ? (
-                          <p className="italic opacity-70">Message deleted</p>
-                        ) : (
-                          <>
-                            {msg.attachments && msg.attachments.length > 0 && (
-                              <div className="mb-1.5 flex flex-col gap-1.5">
-                                {msg.attachments.map((att) => (
-                                  <DisappearingMediaCard
-                                    key={att.id}
-                                    attachment={att}
-                                    isMine={isMine}
-                                  />
-                                ))}
-                              </div>
-                            )}
-                            {msg.body && (
-                              <p className="whitespace-pre-wrap break-words leading-relaxed">
-                                {msg.body}
-                              </p>
-                            )}
-                          </>
-                        )}
-
-                        <div
-                          className={cn(
-                            "mt-1 flex items-center justify-end gap-1 text-[10px]",
-                            isMine ? "text-primary-foreground/75" : "text-muted-foreground"
-                          )}
-                        >
-                          {msg.is_edited && <span>edited</span>}
-                          <span>{formatMessageTime(msg.created_at)}</span>
-                          {isMine &&
-                            (msg.local_status === "sending" ? (
-                              <Clock className="h-3 w-3" />
-                            ) : msg.local_status === "failed" ? (
-                              <span className="text-red-200">!</span>
-                            ) : peerOnline ? (
-                              <CheckCheck className="h-3 w-3" />
-                            ) : (
-                              <Check className="h-3 w-3" />
-                            ))}
-                        </div>
-                      </div>
-
-                      {Object.keys(groupedReactions).length > 0 && (
-                        <div className="mt-0.5 flex flex-wrap gap-1 px-1">
-                          {Object.entries(groupedReactions).map(([emoji, count]) => (
-                            <button
-                              key={emoji}
-                              type="button"
-                              onClick={() => toggleReaction(msg, emoji)}
-                              className="inline-flex items-center gap-1.5 rounded-full border border-border bg-card px-2.5 py-1 text-sm shadow-sm"
-                            >
-                              <span>{emoji}</span>
-                              <span className="text-muted-foreground">{count}</span>
-                            </button>
-                          ))}
-                        </div>
-                      )}
-
-                      {!msg.deleted_at && (
-                        <div className="mt-1 flex items-center gap-1.5 opacity-90 transition-opacity md:opacity-0 md:group-hover:opacity-100 md:focus-within:opacity-100">
-                          {QUICK_EMOJIS.slice(0, 3).map((em) => (
-                            <button
-                              key={em}
-                              type="button"
-                              onClick={() => toggleReaction(msg, em)}
-                              className="rounded-lg px-1.5 py-0.5 text-base hover:bg-muted"
-                              aria-label={`React ${em}`}
-                            >
-                              {em}
-                            </button>
-                          ))}
-                          <button
-                            type="button"
-                            onClick={() => setReplyTo(msg)}
-                            className="rounded-md p-1 text-muted-foreground hover:bg-muted hover:text-foreground"
-                            aria-label="Reply"
-                          >
-                            <Reply className="h-3.5 w-3.5" />
-                          </button>
-                          {msg.body && (
-                            <button
-                              type="button"
-                              onClick={() => navigator.clipboard?.writeText(msg.body || "")}
-                              className="rounded-md p-1 text-muted-foreground hover:bg-muted hover:text-foreground"
-                              aria-label="Copy"
-                            >
-                              <Copy className="h-3.5 w-3.5" />
-                            </button>
-                          )}
-                          <button
-                            type="button"
-                            onClick={() => togglePin(msg)}
-                            className="rounded-md p-1 text-muted-foreground hover:bg-muted hover:text-foreground"
-                            aria-label="Pin"
-                          >
-                            <Pin className="h-3.5 w-3.5" />
-                          </button>
-                          {isMine && msg.type === "text" && (
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setEditingMsg(msg);
-                                setDraft(msg.body || "");
-                              }}
-                              className="rounded-md p-1 text-muted-foreground hover:bg-muted hover:text-foreground"
-                              aria-label="Edit"
-                            >
-                              <Smile className="h-3.5 w-3.5" />
-                            </button>
-                          )}
-                          {isMine && (
-                            <button
-                              type="button"
-                              onClick={() => softDelete(msg)}
-                              className="rounded-md p-1 text-muted-foreground hover:bg-muted hover:text-destructive"
-                              aria-label="Delete"
-                            >
-                              <Trash2 className="h-3.5 w-3.5" />
-                            </button>
-                          )}
-                        </div>
-                      )}
-                    </div>
-                  );
-                })}
-
-                {/* Instagram-style animated typing bubble */}
-                {typingPeerName && (
-                  <div className="flex items-end gap-2 pt-1" aria-live="polite">
-                    <Avatar
-                      src={peer?.avatar_url}
-                      name={peer?.display_name || typingPeerName}
+              <div className="relative z-10">
+                {hasMore && (
+                  <div className="mb-4 flex justify-center">
+                    <Button
+                      variant="outline"
                       size="sm"
-                    />
-                    <div className="inline-flex items-center gap-1 rounded-2xl rounded-bl-md border border-border bg-card px-3.5 py-2.5 shadow-sm">
-                      <span className="h-2 w-2 animate-bounce rounded-full bg-muted-foreground/70 [animation-delay:0ms] [animation-duration:900ms]" />
-                      <span className="h-2 w-2 animate-bounce rounded-full bg-muted-foreground/70 [animation-delay:150ms] [animation-duration:900ms]" />
-                      <span className="h-2 w-2 animate-bounce rounded-full bg-muted-foreground/70 [animation-delay:300ms] [animation-duration:900ms]" />
-                    </div>
+                      onClick={() =>
+                        loadMessages(
+                          activeConversation.id,
+                          messages[0]?.created_at
+                        )
+                      }
+                      disabled={loadingMsgs}
+                    >
+                      {loadingMsgs ? (
+                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                      ) : null}
+                      Load earlier messages
+                    </Button>
                   </div>
                 )}
 
-                <div ref={bottomRef} />
+                <div className="mx-auto flex max-w-3xl flex-col gap-2.5">
+                  {visibleMessages.map((msg) => {
+                    const isMine = msg.sender_id === currentUser.id;
+                    const groupedReactions = (msg.reactions ?? []).reduce<
+                      Record<string, number>
+                    >((acc, r) => {
+                      acc[r.emoji] = (acc[r.emoji] ?? 0) + 1;
+                      return acc;
+                    }, {});
+
+                    return (
+                      <div
+                        key={msg.id}
+                        className={cn(
+                          "group flex flex-col",
+                          isMine ? "items-end" : "items-start"
+                        )}
+                      >
+                        <div
+                          className={cn(
+                            "relative max-w-[84%] rounded-2xl px-4 py-2.5 text-[15px] shadow-sm sm:max-w-[72%]",
+                            isMine
+                              ? "rounded-br-md bg-primary text-primary-foreground"
+                              : "rounded-bl-md border border-border bg-card text-foreground"
+                          )}
+                        >
+                          {msg.is_pinned && (
+                            <div className="mb-1 flex items-center gap-1 text-[10px] opacity-80">
+                              <Pin className="h-3 w-3" /> Pinned
+                            </div>
+                          )}
+
+                          {msg.deleted_at ? (
+                            <p className="italic opacity-70">Message deleted</p>
+                          ) : (
+                            <>
+                              {msg.attachments && msg.attachments.length > 0 && (
+                                <div className="mb-1.5 flex flex-col gap-1.5">
+                                  {msg.attachments.map((att) => (
+                                    <DisappearingMediaCard
+                                      key={att.id}
+                                      attachment={att}
+                                      isMine={isMine}
+                                    />
+                                  ))}
+                                </div>
+                              )}
+                              {msg.body && (
+                                <p className="whitespace-pre-wrap break-words leading-relaxed">
+                                  {msg.body}
+                                </p>
+                              )}
+                            </>
+                          )}
+
+                          <div
+                            className={cn(
+                              "mt-1 flex items-center justify-end gap-1 text-[10px]",
+                              isMine
+                                ? "text-primary-foreground/75"
+                                : "text-muted-foreground"
+                            )}
+                          >
+                            {msg.is_edited && <span>edited</span>}
+                            <span>{formatMessageTime(msg.created_at)}</span>
+                            {isMine &&
+                              (msg.local_status === "sending" ? (
+                                <Clock className="h-3 w-3" />
+                              ) : msg.local_status === "failed" ? (
+                                <span className="text-red-200">!</span>
+                              ) : peerOnline ? (
+                                <CheckCheck className="h-3 w-3" />
+                              ) : (
+                                <Check className="h-3 w-3" />
+                              ))}
+                          </div>
+                        </div>
+
+                        {Object.keys(groupedReactions).length > 0 && (
+                          <div className="mt-0.5 flex flex-wrap gap-1 px-1">
+                            {Object.entries(groupedReactions).map(
+                              ([emoji, count]) => (
+                                <button
+                                  key={emoji}
+                                  type="button"
+                                  onClick={() => toggleReaction(msg, emoji)}
+                                  className="inline-flex items-center gap-1 rounded-full border border-border bg-card px-2.5 py-0.5 text-sm shadow-sm"
+                                >
+                                  <span>{emoji}</span>
+                                  <span className="text-xs text-muted-foreground">
+                                    {count}
+                                  </span>
+                                </button>
+                              )
+                            )}
+                          </div>
+                        )}
+
+                        {!msg.deleted_at && (
+                          <div className="mt-0.5 flex items-center gap-1 opacity-100 transition-opacity md:opacity-0 md:group-hover:opacity-100 md:focus-within:opacity-100">
+                            {QUICK_EMOJIS.slice(0, 3).map((em) => (
+                              <button
+                                key={em}
+                                type="button"
+                                onClick={() => toggleReaction(msg, em)}
+                                className="rounded-md px-1.5 py-0.5 text-base hover:bg-muted/80"
+                                aria-label={`React ${em}`}
+                              >
+                                {em}
+                              </button>
+                            ))}
+                            <button
+                              type="button"
+                              onClick={() => setReplyTo(msg)}
+                              className="rounded-md p-1 text-muted-foreground hover:bg-muted hover:text-foreground"
+                              aria-label="Reply"
+                            >
+                              <Reply className="h-3.5 w-3.5" />
+                            </button>
+                            {msg.body && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  navigator.clipboard?.writeText(msg.body || "")
+                                }
+                                className="rounded-md p-1 text-muted-foreground hover:bg-muted hover:text-foreground"
+                                aria-label="Copy"
+                              >
+                                <Copy className="h-3.5 w-3.5" />
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              onClick={() => togglePin(msg)}
+                              className="rounded-md p-1 text-muted-foreground hover:bg-muted hover:text-foreground"
+                              aria-label="Pin"
+                            >
+                              <Pin className="h-3.5 w-3.5" />
+                            </button>
+                            {isMine && msg.type === "text" && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setEditingMsg(msg);
+                                  setDraft(msg.body || "");
+                                }}
+                                className="rounded-md p-1 text-muted-foreground hover:bg-muted hover:text-foreground"
+                                aria-label="Edit"
+                              >
+                                <Smile className="h-3.5 w-3.5" />
+                              </button>
+                            )}
+                            {isMine && (
+                              <button
+                                type="button"
+                                onClick={() => softDelete(msg)}
+                                className="rounded-md p-1 text-muted-foreground hover:bg-muted hover:text-destructive"
+                                aria-label="Delete"
+                              >
+                                <Trash2 className="h-3.5 w-3.5" />
+                              </button>
+                            )}
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
+
+                  {/* Instagram-style animated 3-dot typing indicator */}
+                  {typingName && (
+                    <div className="flex items-start">
+                      <div className="inline-flex items-center gap-1 rounded-2xl rounded-bl-md border border-border bg-card px-4 py-3 shadow-sm">
+                        <span
+                          className="h-2 w-2 animate-bounce rounded-full bg-muted-foreground/70"
+                          style={{ animationDelay: "0ms" }}
+                        />
+                        <span
+                          className="h-2 w-2 animate-bounce rounded-full bg-muted-foreground/70"
+                          style={{ animationDelay: "150ms" }}
+                        />
+                        <span
+                          className="h-2 w-2 animate-bounce rounded-full bg-muted-foreground/70"
+                          style={{ animationDelay: "300ms" }}
+                        />
+                      </div>
+                    </div>
+                  )}
+
+                  <div ref={bottomRef} />
+                </div>
               </div>
             </div>
 
@@ -989,48 +1380,43 @@ export function ChatClient({
                 </div>
               )}
 
-              {/* Popover media mode picker: ONLY visible when user taps the paperclip */}
+              {/* On-demand Media Mode Popover */}
               {showMediaMenu && (
-                <div className="mb-2 rounded-2xl border border-border bg-card p-2 shadow-lg">
-                  <div className="mb-1.5 flex items-center justify-between px-2">
-                    <span className="text-[11px] font-medium text-muted-foreground">
-                      Choose media mode
-                    </span>
+                <div className="mb-2 flex flex-wrap items-center gap-1.5 rounded-xl border border-border bg-background p-2 text-xs shadow-lg">
+                  <span className="mr-1 text-muted-foreground">Send as:</span>
+                  {(
+                    [
+                      ["keep_in_chat", "Keep in Chat"],
+                      ["view_once", "View Once"],
+                      ["allow_replay", "Allow Replay (2x)"],
+                    ] as const
+                  ).map(([mode, label]) => (
                     <button
+                      key={mode}
                       type="button"
-                      onClick={() => setShowMediaMenu(false)}
-                      className="text-muted-foreground hover:text-foreground"
-                      aria-label="Close media menu"
+                      onClick={() => {
+                        setDisappearingMode(mode);
+                        setShowMediaMenu(false);
+                        fileInputRef.current?.click();
+                      }}
+                      className={cn(
+                        "rounded-full px-3 py-1 transition-colors",
+                        disappearingMode === mode
+                          ? "bg-primary text-primary-foreground"
+                          : "bg-secondary text-secondary-foreground hover:bg-secondary/80"
+                      )}
                     >
-                      <X className="h-3.5 w-3.5" />
+                      {label}
                     </button>
-                  </div>
-                  <div className="grid gap-1 sm:grid-cols-3">
-                    <button
-                      type="button"
-                      onClick={() => pickMediaWithMode("keep_in_chat")}
-                      className="flex items-center gap-2 rounded-xl px-3 py-2 text-left text-xs font-medium hover:bg-muted"
-                    >
-                      <ImageIcon className="h-4 w-4 text-primary" />
-                      <span>Keep in Chat</span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => pickMediaWithMode("view_once")}
-                      className="flex items-center gap-2 rounded-xl px-3 py-2 text-left text-xs font-medium hover:bg-muted"
-                    >
-                      <Timer className="h-4 w-4 text-primary" />
-                      <span>View Once</span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => pickMediaWithMode("allow_replay")}
-                      className="flex items-center gap-2 rounded-xl px-3 py-2 text-left text-xs font-medium hover:bg-muted"
-                    >
-                      <Repeat2 className="h-4 w-4 text-primary" />
-                      <span>Allow Replay (2x)</span>
-                    </button>
-                  </div>
+                  ))}
+                  <button
+                    type="button"
+                    onClick={() => setShowMediaMenu(false)}
+                    className="ml-auto rounded-md p-1 text-muted-foreground hover:bg-muted"
+                    aria-label="Close media menu"
+                  >
+                    <X className="h-3.5 w-3.5" />
+                  </button>
                 </div>
               )}
 
@@ -1058,7 +1444,7 @@ export function ChatClient({
                   >
                     <Button
                       type="button"
-                      variant={showMediaMenu ? "secondary" : "ghost"}
+                      variant="ghost"
                       size="icon"
                       onClick={() => setShowMediaMenu((v) => !v)}
                       disabled={uploading}
@@ -1099,69 +1485,40 @@ export function ChatClient({
         )}
       </section>
 
-      {/* Optional Info Drawer */}
+      {/* Desktop Info Drawer */}
       {showInfo && peer && (
-        <aside className="hidden w-[280px] shrink-0 flex-col border-l border-border bg-card p-5 lg:flex">
-          <div className="flex flex-col items-center text-center">
-            <Avatar src={peer.avatar_url} name={peer.display_name} size="xl" online={peerOnline} />
-            <h3 className="mt-3 text-base font-semibold">{peer.display_name}</h3>
-            <p className="text-xs text-muted-foreground">@{peer.username}</p>
-            <Badge className="mt-2">{getCountryLabel(peer.country)}</Badge>
-            {peer.bio && (
-              <p className="mt-3 text-xs leading-relaxed text-muted-foreground">
-                {peer.bio}
-              </p>
-            )}
-          </div>
-
-          <div className="mt-6 space-y-2 border-t border-border pt-4">
-            <p className="text-[11px] font-medium uppercase tracking-wider text-muted-foreground">
-              Safety
-            </p>
-            <Button
-              variant="outline"
-              size="sm"
-              className="w-full justify-start"
-              onClick={handleBlockPeer}
-            >
-              <ShieldBan className="h-4 w-4" />
-              Block @{peer.username}
-            </Button>
-            <Button
-              variant="outline"
-              size="sm"
-              className="w-full justify-start text-destructive"
-              onClick={() => setReportOpen((v) => !v)}
-            >
-              <Flag className="h-4 w-4" />
-              Report account
-            </Button>
-
-            {reportOpen && (
-              <div className="mt-2 space-y-2 rounded-xl border border-border p-3">
-                <Input
-                  value={reportReason}
-                  onChange={(e) => setReportReason(e.target.value)}
-                  className="h-8 text-xs"
-                />
-                <Button size="sm" className="w-full" onClick={handleReportPeer}>
-                  Submit report
-                </Button>
-              </div>
-            )}
-          </div>
-
-          <div className="mt-auto rounded-xl bg-muted/60 p-3 text-[11px] text-muted-foreground">
-            <p className="flex items-center gap-1.5 font-medium text-foreground">
-              <ImageIcon className="h-3.5 w-3.5" />
-              Media privacy
-            </p>
-            <p className="mt-1 leading-relaxed">
-              Messages are encrypted in transit and at rest. Authorized admins may
-              review reported content per our privacy policy.
-            </p>
-          </div>
+        <aside className="hidden w-[300px] shrink-0 flex-col border-l border-border bg-card lg:flex">
+          {infoContent}
         </aside>
+      )}
+
+      {/* Mobile / Tablet Info Overlay */}
+      {showInfo && peer && (
+        <div className="fixed inset-0 z-40 flex justify-end bg-black/50 lg:hidden">
+          <div className="h-full w-full max-w-sm bg-card shadow-2xl">
+            {infoContent}
+          </div>
+        </div>
+      )}
+
+      {/* Voice / Video Call Popup */}
+      {activeCall && peer && (
+        <CallModal
+          mode={activeCall.mode}
+          kind={activeCall.kind}
+          callId={activeCall.callId}
+          peer={peer}
+          currentUserId={currentUser.id}
+          currentUserName={currentUser.display_name}
+          currentUserAvatar={currentUser.avatar_url}
+          initialOffer={activeCall.initialOffer}
+          onSendSignal={sendCallSignal}
+          incomingSignal={incomingSignal}
+          onClose={() => {
+            setActiveCall(null);
+            setIncomingSignal(null);
+          }}
+        />
       )}
     </div>
   );
