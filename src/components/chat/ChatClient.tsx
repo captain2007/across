@@ -1,4 +1,4 @@
-"use client";
+﻿"use client";
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
@@ -15,11 +15,13 @@ import {
   Mic,
   Paperclip,
   Pin,
+  Repeat2,
   Reply,
   Search,
   Send,
   ShieldBan,
   Smile,
+  Timer,
   Trash2,
   X,
 } from "lucide-react";
@@ -80,20 +82,23 @@ export function ChatClient({
   const [replyTo, setReplyTo] = useState<Message | null>(null);
   const [editingMsg, setEditingMsg] = useState<Message | null>(null);
   const [showRecorder, setShowRecorder] = useState(false);
+  const [showMediaMenu, setShowMediaMenu] = useState(false);
   const [disappearingMode, setDisappearingMode] =
     useState<DisappearingMode>("keep_in_chat");
   const [uploading, setUploading] = useState(false);
   const [uploadError, setUploadError] = useState<string | null>(null);
 
   const [onlineIds, setOnlineIds] = useState<Set<string>>(new Set());
-  const [typingUsers, setTypingUsers] = useState<string[]>([]);
+  const [typingPeerName, setTypingPeerName] = useState<string | null>(null);
   const [reportOpen, setReportOpen] = useState(false);
   const [reportReason, setReportReason] = useState("Harassment or spam");
 
   const bottomRef = useRef<HTMLDivElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
-  const typingTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const presenceChannelRef = useRef<ReturnType<typeof supabase.channel> | null>(
+  const typingStopRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const peerTypingExpireRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const lastTypingSentRef = useRef<number>(0);
+  const realtimeChannelRef = useRef<ReturnType<typeof supabase.channel> | null>(
     null
   );
 
@@ -157,6 +162,7 @@ export function ChatClient({
   useEffect(() => {
     if (!selectedId) {
       setMessages([]);
+      setTypingPeerName(null);
       return;
     }
     loadMessages(selectedId);
@@ -173,7 +179,9 @@ export function ChatClient({
         },
         async (payload) => {
           const newMsg = payload.new as Message;
-          // Fetch attachments if media message
+          if (newMsg.sender_id !== currentUser.id) {
+            setTypingPeerName(null);
+          }
           let attachments: MessageAttachment[] = [];
           if (newMsg.type !== "text" && newMsg.type !== "system") {
             const { data: att } = await supabase
@@ -245,42 +253,53 @@ export function ChatClient({
       )
       .subscribe();
 
-    // Presence + typing channel
-    const presenceChannel = supabase.channel(`presence:${selectedId}`, {
-      config: { presence: { key: currentUser.id } },
+    // Presence (online/offline) + Broadcast (instant Instagram-style typing indicator)
+    const liveChannel = supabase.channel(`live:${selectedId}`, {
+      config: {
+        presence: { key: currentUser.id },
+        broadcast: { self: false },
+      },
     });
-    presenceChannel
+
+    liveChannel
       .on("presence", { event: "sync" }, () => {
-        const state = presenceChannel.presenceState();
-        const ids = new Set<string>();
-        const typers: string[] = [];
-        Object.entries(state).forEach(([userId, metas]) => {
-          ids.add(userId);
-          const arr = metas as Array<{ typing?: boolean; name?: string }>;
-          if (userId !== currentUser.id && arr.some((m) => m.typing)) {
-            typers.push(arr[0]?.name || "Someone");
-          }
-        });
-        setOnlineIds(ids);
-        setTypingUsers(typers);
+        const state = liveChannel.presenceState();
+        setOnlineIds(new Set(Object.keys(state)));
+      })
+      .on("broadcast", { event: "typing" }, ({ payload }) => {
+        if (!payload || payload.userId === currentUser.id) return;
+        if (peerTypingExpireRef.current) {
+          clearTimeout(peerTypingExpireRef.current);
+        }
+        if (payload.typing) {
+          setTypingPeerName(payload.name || "Typing");
+          setTimeout(() => {
+            bottomRef.current?.scrollIntoView({ behavior: "smooth" });
+          }, 40);
+          peerTypingExpireRef.current = setTimeout(() => {
+            setTypingPeerName(null);
+          }, 3000);
+        } else {
+          setTypingPeerName(null);
+        }
       })
       .subscribe(async (status) => {
         if (status === "SUBSCRIBED") {
-          await presenceChannel.track({
-            typing: false,
-            name: currentUser.display_name,
-          });
+          await liveChannel.track({ online_at: new Date().toISOString() });
         }
       });
 
-    presenceChannelRef.current = presenceChannel;
+    realtimeChannelRef.current = liveChannel;
 
     return () => {
+      if (typingStopRef.current) clearTimeout(typingStopRef.current);
+      if (peerTypingExpireRef.current) clearTimeout(peerTypingExpireRef.current);
       supabase.removeChannel(msgChannel);
-      supabase.removeChannel(presenceChannel);
-      presenceChannelRef.current = null;
+      supabase.removeChannel(liveChannel);
+      realtimeChannelRef.current = null;
+      setTypingPeerName(null);
     };
-  }, [selectedId, supabase, loadMessages, currentUser.id, currentUser.display_name]);
+  }, [selectedId, supabase, loadMessages, currentUser.id]);
 
   // Keep conversation list live
   useEffect(() => {
@@ -309,18 +328,32 @@ export function ChatClient({
     };
   }, [supabase]);
 
-  function broadcastTyping(isTyping: boolean) {
-    presenceChannelRef.current?.track({
-      typing: isTyping,
-      name: currentUser.display_name,
+  function sendTypingSignal(isTyping: boolean) {
+    realtimeChannelRef.current?.send({
+      type: "broadcast",
+      event: "typing",
+      payload: {
+        userId: currentUser.id,
+        name: currentUser.display_name,
+        typing: isTyping,
+      },
     });
   }
 
   function handleDraftChange(value: string) {
     setDraft(value);
-    broadcastTyping(value.trim().length > 0);
-    if (typingTimeoutRef.current) clearTimeout(typingTimeoutRef.current);
-    typingTimeoutRef.current = setTimeout(() => broadcastTyping(false), 1800);
+    const hasText = value.trim().length > 0;
+    const now = Date.now();
+    if (hasText && now - lastTypingSentRef.current > 900) {
+      lastTypingSentRef.current = now;
+      sendTypingSignal(true);
+    } else if (!hasText) {
+      sendTypingSignal(false);
+    }
+    if (typingStopRef.current) clearTimeout(typingStopRef.current);
+    if (hasText) {
+      typingStopRef.current = setTimeout(() => sendTypingSignal(false), 2000);
+    }
   }
 
   async function handleSendText(e: React.FormEvent) {
@@ -329,7 +362,7 @@ export function ChatClient({
 
     const text = draft.trim();
     setDraft("");
-    broadcastTyping(false);
+    sendTypingSignal(false);
 
     if (editingMsg) {
       const targetId = editingMsg.id;
@@ -415,6 +448,7 @@ export function ChatClient({
   ) {
     if (!selectedId) return;
     setUploadError(null);
+    setShowMediaMenu(false);
     const check = validateMediaFile(rawFile, mediaKind);
     if (!check.valid) {
       setUploadError(check.error || "Invalid file.");
@@ -484,6 +518,7 @@ export function ChatClient({
         max_views: maxViews,
       });
 
+      setDisappearingMode("keep_in_chat");
       await loadMessages(selectedId);
     } catch (err) {
       setUploadError(err instanceof Error ? err.message : "Upload failed.");
@@ -502,6 +537,12 @@ export function ChatClient({
       ? "voice"
       : "image";
     await uploadAndSendMedia(file, kind);
+  }
+
+  function pickMediaWithMode(mode: DisappearingMode) {
+    setDisappearingMode(mode);
+    setShowMediaMenu(false);
+    fileInputRef.current?.click();
   }
 
   async function toggleReaction(message: Message, emoji: string) {
@@ -675,11 +716,13 @@ export function ChatClient({
                     {peer?.display_name || "Connection"}
                   </p>
                   <p className="truncate text-[11px] text-muted-foreground">
-                    {typingUsers.length > 0
-                      ? "Typing…"
-                      : peer
-                      ? formatLastSeen(peer.last_seen, peerOnline)
-                      : "Connected"}
+                    {typingPeerName ? (
+                      <span className="font-medium text-primary">Typing…</span>
+                    ) : peer ? (
+                      formatLastSeen(peer.last_seen, peerOnline)
+                    ) : (
+                      "Connected"
+                    )}
                   </p>
                 </div>
               </div>
@@ -900,12 +943,29 @@ export function ChatClient({
                     </div>
                   );
                 })}
+
+                {/* Instagram-style animated typing bubble */}
+                {typingPeerName && (
+                  <div className="flex items-end gap-2 pt-1" aria-live="polite">
+                    <Avatar
+                      src={peer?.avatar_url}
+                      name={peer?.display_name || typingPeerName}
+                      size="sm"
+                    />
+                    <div className="inline-flex items-center gap-1 rounded-2xl rounded-bl-md border border-border bg-card px-3.5 py-2.5 shadow-sm">
+                      <span className="h-2 w-2 animate-bounce rounded-full bg-muted-foreground/70 [animation-delay:0ms] [animation-duration:900ms]" />
+                      <span className="h-2 w-2 animate-bounce rounded-full bg-muted-foreground/70 [animation-delay:150ms] [animation-duration:900ms]" />
+                      <span className="h-2 w-2 animate-bounce rounded-full bg-muted-foreground/70 [animation-delay:300ms] [animation-duration:900ms]" />
+                    </div>
+                  </div>
+                )}
+
                 <div ref={bottomRef} />
               </div>
             </div>
 
             {/* Composer */}
-            <footer className="safe-bottom border-t border-border bg-card px-3 py-2.5 sm:px-4">
+            <footer className="safe-bottom relative border-t border-border bg-card px-3 py-2.5 sm:px-4">
               {uploadError && (
                 <p className="mb-2 text-xs text-destructive">{uploadError}</p>
               )}
@@ -929,31 +989,50 @@ export function ChatClient({
                 </div>
               )}
 
-              {/* Disappearing mode selector strip */}
-              <div className="mb-2 flex items-center gap-1.5 overflow-x-auto text-[11px]">
-                <span className="shrink-0 text-muted-foreground">Media mode:</span>
-                {(
-                  [
-                    ["keep_in_chat", "Keep in Chat"],
-                    ["view_once", "View Once"],
-                    ["allow_replay", "Allow Replay (2x)"],
-                  ] as const
-                ).map(([mode, label]) => (
-                  <button
-                    key={mode}
-                    type="button"
-                    onClick={() => setDisappearingMode(mode)}
-                    className={cn(
-                      "shrink-0 rounded-full px-2.5 py-0.5 transition-colors",
-                      disappearingMode === mode
-                        ? "bg-primary text-primary-foreground"
-                        : "bg-secondary text-secondary-foreground"
-                    )}
-                  >
-                    {label}
-                  </button>
-                ))}
-              </div>
+              {/* Popover media mode picker: ONLY visible when user taps the paperclip */}
+              {showMediaMenu && (
+                <div className="mb-2 rounded-2xl border border-border bg-card p-2 shadow-lg">
+                  <div className="mb-1.5 flex items-center justify-between px-2">
+                    <span className="text-[11px] font-medium text-muted-foreground">
+                      Choose media mode
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setShowMediaMenu(false)}
+                      className="text-muted-foreground hover:text-foreground"
+                      aria-label="Close media menu"
+                    >
+                      <X className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
+                  <div className="grid gap-1 sm:grid-cols-3">
+                    <button
+                      type="button"
+                      onClick={() => pickMediaWithMode("keep_in_chat")}
+                      className="flex items-center gap-2 rounded-xl px-3 py-2 text-left text-xs font-medium hover:bg-muted"
+                    >
+                      <ImageIcon className="h-4 w-4 text-primary" />
+                      <span>Keep in Chat</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => pickMediaWithMode("view_once")}
+                      className="flex items-center gap-2 rounded-xl px-3 py-2 text-left text-xs font-medium hover:bg-muted"
+                    >
+                      <Timer className="h-4 w-4 text-primary" />
+                      <span>View Once</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => pickMediaWithMode("allow_replay")}
+                      className="flex items-center gap-2 rounded-xl px-3 py-2 text-left text-xs font-medium hover:bg-muted"
+                    >
+                      <Repeat2 className="h-4 w-4 text-primary" />
+                      <span>Allow Replay (2x)</span>
+                    </button>
+                  </div>
+                </div>
+              )}
 
               <div className="flex items-center gap-2">
                 <input
@@ -979,9 +1058,9 @@ export function ChatClient({
                   >
                     <Button
                       type="button"
-                      variant="ghost"
+                      variant={showMediaMenu ? "secondary" : "ghost"}
                       size="icon"
-                      onClick={() => fileInputRef.current?.click()}
+                      onClick={() => setShowMediaMenu((v) => !v)}
                       disabled={uploading}
                       aria-label="Attach image or video"
                     >
