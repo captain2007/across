@@ -1,4 +1,4 @@
-@tailwind base;
+﻿@tailwind base;
 @tailwind components;
 @tailwind utilities;
 
@@ -54,7 +54,7 @@
   body {
     @apply bg-background text-foreground antialiased;
     height: 100%;
-    overscroll-behavior-y: none;
+    overscroll-behavior-y: auto;
     -webkit-tap-highlight-color: transparent;
   }
 }
@@ -86,3 +86,4 @@
 ::-webkit-scrollbar-thumb:hover {
   @apply bg-muted-foreground/35;
 }
+
