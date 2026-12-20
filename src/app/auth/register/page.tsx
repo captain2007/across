@@ -1,9 +1,11 @@
-﻿"use client";
+"use client";
 
-import { useState } from "react";
+import { useCallback, useState } from "react";
 import Link from "next/link";
 import { CheckCircle2, Loader2 } from "lucide-react";
 import { AcrossLogo } from "@/components/brand/AcrossLogo";
+import { GoogleSignInButton } from "@/components/auth/GoogleSignInButton";
+import { TurnstileWidget } from "@/components/auth/TurnstileWidget";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { createClient } from "@/lib/supabase/client";
@@ -11,14 +13,20 @@ import { COUNTRY_OPTIONS } from "@/lib/utils";
 import { registerSchema } from "@/lib/validators";
 
 export default function RegisterPage() {
+  const hasTurnstile = Boolean(process.env.NEXT_PUBLIC_TURNSTILE_SITE_KEY);
+
   const [username, setUsername] = useState("");
   const [displayName, setDisplayName] = useState("");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [country, setCountry] = useState("IN");
+  const [captchaToken, setCaptchaToken] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const [submitted, setSubmitted] = useState(false);
+
+  const handleVerify = useCallback((token: string) => setCaptchaToken(token), []);
+  const handleExpire = useCallback(() => setCaptchaToken(null), []);
 
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
@@ -36,9 +44,13 @@ export default function RegisterPage() {
       return;
     }
 
+    if (hasTurnstile && !captchaToken) {
+      setError("Please complete the human verification check.");
+      return;
+    }
+
     setLoading(true);
     try {
-      // 1. Server-side check for duplicate username AND duplicate email
       const checkRes = await fetch("/api/auth/check-availability", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -47,24 +59,23 @@ export default function RegisterPage() {
           email: parsed.data.email,
         }),
       });
-      const check = await checkRes.json();
-
-      if (check.usernameTaken) {
-        setError(`@${parsed.data.username} is already taken. Please choose another username.`);
+      const checkData = await checkRes.json().catch(() => ({}));
+      if (checkData.usernameTaken) {
+        setError("That username is already taken. Please pick another.");
         return;
       }
-      if (check.emailTaken) {
-        setError("An account with this email address already exists. Try signing in instead.");
+      if (checkData.emailTaken) {
+        setError("An account with that email already exists. Try signing in.");
         return;
       }
 
-      // 2. Register with Supabase Auth
       const supabase = createClient();
-      const { data, error: signUpError } = await supabase.auth.signUp({
+      const { error: signUpError } = await supabase.auth.signUp({
         email: parsed.data.email,
         password: parsed.data.password,
         options: {
           emailRedirectTo: `${window.location.origin}/auth/callback?next=/chat`,
+          captchaToken: captchaToken ?? undefined,
           data: {
             username: parsed.data.username,
             display_name: parsed.data.displayName,
@@ -75,11 +86,6 @@ export default function RegisterPage() {
 
       if (signUpError) {
         setError(signUpError.message);
-        return;
-      }
-
-      if (data.user && Array.isArray(data.user.identities) && data.user.identities.length === 0) {
-        setError("An account with this email address already exists. Try signing in instead.");
         return;
       }
 
@@ -126,109 +132,122 @@ export default function RegisterPage() {
           </p>
         </div>
 
-        <form
-          onSubmit={handleSubmit}
-          className="space-y-4 rounded-2xl border border-border bg-card p-6"
-        >
+        <div className="space-y-4 rounded-2xl border border-border bg-card p-6">
           {error && (
             <div className="rounded-xl bg-destructive/10 px-3.5 py-2.5 text-xs text-destructive">
               {error}
             </div>
           )}
 
-          <div className="space-y-1.5">
-            <label htmlFor="username" className="text-xs font-medium text-muted-foreground">
-              Unique username
-            </label>
-            <div className="relative flex items-center">
-              <span className="pointer-events-none absolute left-3.5 select-none text-sm font-medium text-muted-foreground">
-                @
-              </span>
+          <GoogleSignInButton
+            redirectTo="/chat"
+            label="Sign up with Google"
+            onError={setError}
+          />
+
+          <div className="flex items-center gap-3 text-[11px] uppercase tracking-wider text-muted-foreground">
+            <span className="h-px flex-1 bg-border" />
+            <span>or</span>
+            <span className="h-px flex-1 bg-border" />
+          </div>
+
+          <form onSubmit={handleSubmit} className="space-y-4">
+            <div className="space-y-1.5">
+              <label htmlFor="username" className="text-xs font-medium text-muted-foreground">
+                Unique username
+              </label>
+              <div className="relative">
+                <span className="pointer-events-none absolute left-3.5 top-1/2 -translate-y-1/2 text-sm font-medium text-muted-foreground">
+                  @
+                </span>
+                <Input
+                  id="username"
+                  type="text"
+                  placeholder="aarav_chen"
+                  className="pl-8"
+                  value={username}
+                  onChange={(e) =>
+                    setUsername(e.target.value.toLowerCase().replace(/[^a-z0-9_]/g, ""))
+                  }
+                  minLength={3}
+                  maxLength={24}
+                  required
+                />
+              </div>
+            </div>
+
+            <div className="space-y-1.5">
+              <label htmlFor="displayName" className="text-xs font-medium text-muted-foreground">
+                Display name
+              </label>
               <Input
-                id="username"
+                id="displayName"
                 type="text"
-                placeholder="aarav_chen"
-                value={username}
-                onChange={(e) =>
-                  setUsername(e.target.value.toLowerCase().replace(/[^a-z0-9_]/g, ""))
-                }
-                className="pl-8"
-                minLength={3}
-                maxLength={24}
+                placeholder="Your name"
+                value={displayName}
+                onChange={(e) => setDisplayName(e.target.value)}
+                maxLength={50}
                 required
               />
             </div>
-          </div>
 
-          <div className="space-y-1.5">
-            <label htmlFor="displayName" className="text-xs font-medium text-muted-foreground">
-              Display name
-            </label>
-            <Input
-              id="displayName"
-              type="text"
-              placeholder="Your name"
-              value={displayName}
-              onChange={(e) => setDisplayName(e.target.value)}
-              maxLength={50}
-              required
-            />
-          </div>
+            <div className="space-y-1.5">
+              <label htmlFor="email" className="text-xs font-medium text-muted-foreground">
+                Email address
+              </label>
+              <Input
+                id="email"
+                type="email"
+                autoComplete="email"
+                placeholder="you@example.com"
+                value={email}
+                onChange={(e) => setEmail(e.target.value)}
+                required
+              />
+            </div>
 
-          <div className="space-y-1.5">
-            <label htmlFor="email" className="text-xs font-medium text-muted-foreground">
-              Email address
-            </label>
-            <Input
-              id="email"
-              type="email"
-              autoComplete="email"
-              placeholder="you@example.com"
-              value={email}
-              onChange={(e) => setEmail(e.target.value)}
-              required
-            />
-          </div>
+            <div className="space-y-1.5">
+              <label htmlFor="password" className="text-xs font-medium text-muted-foreground">
+                Password
+              </label>
+              <Input
+                id="password"
+                type="password"
+                autoComplete="new-password"
+                placeholder="At least 8 characters"
+                value={password}
+                onChange={(e) => setPassword(e.target.value)}
+                minLength={8}
+                required
+              />
+            </div>
 
-          <div className="space-y-1.5">
-            <label htmlFor="password" className="text-xs font-medium text-muted-foreground">
-              Password
-            </label>
-            <Input
-              id="password"
-              type="password"
-              autoComplete="new-password"
-              placeholder="At least 8 characters"
-              value={password}
-              onChange={(e) => setPassword(e.target.value)}
-              minLength={8}
-              required
-            />
-          </div>
+            <div className="space-y-1.5">
+              <label htmlFor="country" className="text-xs font-medium text-muted-foreground">
+                Country / Region
+              </label>
+              <select
+                id="country"
+                value={country}
+                onChange={(e) => setCountry(e.target.value)}
+                className="flex h-10 w-full rounded-xl border border-input bg-background px-3.5 py-2 text-sm text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              >
+                {COUNTRY_OPTIONS.map((c) => (
+                  <option key={c.code} value={c.code}>
+                    {c.label}
+                  </option>
+                ))}
+              </select>
+            </div>
 
-          <div className="space-y-1.5">
-            <label htmlFor="country" className="text-xs font-medium text-muted-foreground">
-              Country / Region
-            </label>
-            <select
-              id="country"
-              value={country}
-              onChange={(e) => setCountry(e.target.value)}
-              className="flex h-10 w-full rounded-xl border border-input bg-background px-3.5 py-2 text-sm text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-            >
-              {COUNTRY_OPTIONS.map((c) => (
-                <option key={c.code} value={c.code}>
-                  {c.label}
-                </option>
-              ))}
-            </select>
-          </div>
+            <TurnstileWidget onVerify={handleVerify} onExpire={handleExpire} />
 
-          <Button type="submit" className="w-full" disabled={loading}>
-            {loading && <Loader2 className="h-4 w-4 animate-spin" />}
-            Create account
-          </Button>
-        </form>
+            <Button type="submit" className="w-full" disabled={loading}>
+              {loading && <Loader2 className="h-4 w-4 animate-spin" />}
+              Create account
+            </Button>
+          </form>
+        </div>
 
         <p className="text-center text-sm text-muted-foreground">
           Already have an account?{" "}
