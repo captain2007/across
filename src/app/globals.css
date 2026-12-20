@@ -1,0 +1,88 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  :root {
+    --background: 0 0% 99%;
+    --foreground: 192 24% 12%;
+    --card: 0 0% 100%;
+    --card-foreground: 192 24% 12%;
+    --primary: 186 45% 26%;
+    --primary-foreground: 0 0% 100%;
+    --secondary: 186 22% 94%;
+    --secondary-foreground: 192 24% 16%;
+    --muted: 190 14% 94%;
+    --muted-foreground: 192 10% 42%;
+    --accent: 186 24% 92%;
+    --accent-foreground: 186 45% 22%;
+    --destructive: 0 72% 51%;
+    --destructive-foreground: 0 0% 100%;
+    --border: 190 14% 88%;
+    --input: 190 14% 88%;
+    --ring: 186 45% 26%;
+    --radius: 0.875rem;
+  }
+
+  .dark {
+    --background: 195 24% 7%;
+    --foreground: 186 18% 94%;
+    --card: 195 22% 10%;
+    --card-foreground: 186 18% 94%;
+    --primary: 184 42% 48%;
+    --primary-foreground: 195 28% 8%;
+    --secondary: 195 18% 15%;
+    --secondary-foreground: 186 18% 92%;
+    --muted: 195 16% 14%;
+    --muted-foreground: 188 10% 62%;
+    --accent: 190 22% 16%;
+    --accent-foreground: 184 45% 74%;
+    --destructive: 0 65% 52%;
+    --destructive-foreground: 0 0% 100%;
+    --border: 195 16% 18%;
+    --input: 195 16% 18%;
+    --ring: 184 42% 48%;
+  }
+}
+
+@layer base {
+  * {
+    @apply border-border;
+  }
+
+  html,
+  body {
+    @apply bg-background text-foreground antialiased;
+    height: 100%;
+    overscroll-behavior-y: none;
+    -webkit-tap-highlight-color: transparent;
+  }
+}
+
+.safe-top {
+  padding-top: env(safe-area-inset-top);
+}
+
+.safe-bottom {
+  padding-bottom: env(safe-area-inset-bottom);
+}
+
+.safe-x {
+  padding-left: env(safe-area-inset-left);
+  padding-right: env(safe-area-inset-right);
+}
+
+/* Smooth subtle scrollbars */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  @apply rounded-full bg-muted-foreground/20;
+}
+::-webkit-scrollbar-thumb:hover {
+  @apply bg-muted-foreground/35;
+}
