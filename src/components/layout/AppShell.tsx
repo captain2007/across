@@ -1,5 +1,6 @@
 "use client";
 
+import { useEffect } from "react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import {
@@ -14,6 +15,7 @@ import {
 } from "lucide-react";
 import { AcrossLogo } from "@/components/brand/AcrossLogo";
 import { useTheme } from "@/components/theme-provider";
+import { createClient } from "@/lib/supabase/client";
 import { cn } from "@/lib/utils";
 
 interface AppShellProps {
@@ -33,6 +35,50 @@ export function AppShell({
 }: AppShellProps) {
   const pathname = usePathname();
   const { resolvedTheme, setTheme } = useTheme();
+
+  // Keep last_seen and online status accurate
+  useEffect(() => {
+    const supabase = createClient();
+    let userId: string | null = null;
+    let intervalId: ReturnType<typeof setInterval> | null = null;
+
+    const updatePresence = (isOnline: boolean) => {
+      if (!userId) return;
+      supabase
+        .from("profiles")
+        .update({ is_online: isOnline, last_seen: new Date().toISOString() })
+        .eq("id", userId)
+        .then(() => {});
+    };
+
+    supabase.auth.getUser().then(({ data }) => {
+      if (!data.user) return;
+      userId = data.user.id;
+      updatePresence(document.visibilityState === "visible");
+      intervalId = setInterval(() => {
+        if (document.visibilityState === "visible") {
+          updatePresence(true);
+        }
+      }, 60000);
+    });
+
+    const handleVisibility = () => {
+      updatePresence(document.visibilityState === "visible");
+    };
+    const handlePageHide = () => {
+      updatePresence(false);
+    };
+
+    document.addEventListener("visibilitychange", handleVisibility);
+    window.addEventListener("pagehide", handlePageHide);
+
+    return () => {
+      if (intervalId) clearInterval(intervalId);
+      document.removeEventListener("visibilitychange", handleVisibility);
+      window.removeEventListener("pagehide", handlePageHide);
+      updatePresence(false);
+    };
+  }, []);
 
   const navItems = [
     { href: "/chat", label: "Chats", icon: MessageCircle, badge: 0 },

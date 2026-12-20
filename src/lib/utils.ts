@@ -1,6 +1,6 @@
 import { clsx, type ClassValue } from "clsx";
 import { twMerge } from "tailwind-merge";
-import { format, formatDistanceToNowStrict, isToday, isYesterday } from "date-fns";
+import { format, isToday, isYesterday } from "date-fns";
 
 export function cn(...inputs: ClassValue[]) {
   return twMerge(clsx(inputs));
@@ -21,10 +21,16 @@ export function formatConversationTime(isoDate: string): string {
 }
 
 export function formatLastSeen(isoDate: string, isOnline: boolean): string {
-  if (isOnline) return "Online";
   const date = new Date(isoDate);
-  if (Number.isNaN(date.getTime())) return "Offline";
-  return `Last seen ${formatDistanceToNowStrict(date, { addSuffix: true })}`;
+  const hasValidDate = !Number.isNaN(date.getTime());
+  const isFresh =
+    hasValidDate && Date.now() - date.getTime() < 3 * 60 * 1000;
+
+  if (isOnline && isFresh) return "Online";
+  if (!hasValidDate) return "Offline";
+  if (isToday(date)) return `Last seen today at ${format(date, "h:mm a")}`;
+  if (isYesterday(date)) return `Last seen yesterday at ${format(date, "h:mm a")}`;
+  return `Last seen ${format(date, "dd MMM 'at' h:mm a")}`;
 }
 
 export function formatFileSize(bytes: number): string {
@@ -58,7 +64,10 @@ export function getCountryLabel(code: string): string {
 }
 
 export function getInitials(name: string): string {
-  const parts = name.trim().split(/\s+/);
-  if (parts.length === 1) return parts[0].slice(0, 2).toUpperCase();
-  return `${parts[0][0] ?? ""}${parts[1][0] ?? ""}`.toUpperCase();
+  return name
+    .trim()
+    .split(/\s+/)
+    .slice(0, 2)
+    .map((p) => p[0]?.toUpperCase() ?? "")
+    .join("");
 }
