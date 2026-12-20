@@ -1,8 +1,8 @@
-"use client";
+﻿"use client";
 
 import { useEffect, useMemo, useState } from "react";
 import Link from "next/link";
-import { Bell, CheckCheck, Info } from "lucide-react";
+import { Bell, CheckCheck } from "lucide-react";
 import { AppShell } from "@/components/layout/AppShell";
 import { Button } from "@/components/ui/button";
 import { createClient } from "@/lib/supabase/client";
@@ -44,7 +44,7 @@ export default function NotificationsPage() {
 
   async function enableWebPush() {
     if (typeof window === "undefined" || !("Notification" in window) || !("serviceWorker" in navigator)) {
-      setPushStatus("Browser push notifications are unavailable here. In-site alerts remain active.");
+      setPushStatus("Push notifications are not supported in this browser.");
       return;
     }
 
@@ -56,7 +56,7 @@ export default function NotificationsPage() {
 
     const vapidPublicKey = process.env.NEXT_PUBLIC_VAPID_PUBLIC_KEY;
     if (!vapidPublicKey) {
-      setPushStatus("Server VAPID keys are not configured yet. In-site alerts are active.");
+      setPushStatus("Push notifications are currently unavailable.");
       return;
     }
 
@@ -77,9 +77,9 @@ export default function NotificationsPage() {
           authKey: json.keys?.auth,
         }),
       });
-      setPushStatus("Browser push notifications enabled (content hidden by default).");
+      setPushStatus("Notifications enabled.");
     } catch {
-      setPushStatus("Could not register push notifications on this network. In-site alerts remain active.");
+      setPushStatus("Could not enable push notifications right now.");
     }
   }
 
@@ -93,7 +93,7 @@ export default function NotificationsPage() {
             <div>
               <h1 className="text-2xl font-semibold tracking-tight">Notifications</h1>
               <p className="mt-1 text-sm text-muted-foreground">
-                Real-time in-site alerts for messages, requests, and disappearing media.
+                Messages, requests, and media updates.
               </p>
             </div>
             <div className="flex items-center gap-2">
@@ -108,16 +108,6 @@ export default function NotificationsPage() {
                 </Button>
               )}
             </div>
-          </div>
-
-          <div className="flex items-start gap-2.5 rounded-2xl border border-border bg-secondary/50 p-3.5 text-xs text-muted-foreground">
-            <Info className="mt-0.5 h-4 w-4 shrink-0 text-primary" />
-            <p>
-              On iPhone Safari, push notifications require iOS 16.4+ and adding ACROSS to
-              your Home Screen. On networks where push endpoints are restricted (including
-              parts of mainland China), this Notification Centre works directly inside the
-              browser.
-            </p>
           </div>
 
           {pushStatus && (

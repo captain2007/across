@@ -1,7 +1,6 @@
-"use client";
+﻿"use client";
 
 import { useEffect, useMemo, useState } from "react";
-import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { LogOut, Trash2 } from "lucide-react";
 import { AppShell } from "@/components/layout/AppShell";
@@ -79,21 +78,6 @@ export default function SettingsPage() {
                 </Button>
               ))}
             </div>
-          </section>
-
-          <section className="space-y-2 rounded-2xl border border-border bg-card p-5">
-            <h2 className="text-sm font-semibold">Privacy & Transparency</h2>
-            <p className="text-xs leading-relaxed text-muted-foreground">
-              ACROSS encrypts data in transit and at rest. Messages are not
-              end-to-end encrypted in this version so authorized administrators
-              can moderate reports.
-            </p>
-            <Link
-              href="/privacy"
-              className="inline-block text-xs font-medium text-primary hover:underline"
-            >
-              Read full Privacy & Transparency Policy
-            </Link>
           </section>
 
           <section className="flex flex-wrap gap-3 rounded-2xl border border-border bg-card p-5">
