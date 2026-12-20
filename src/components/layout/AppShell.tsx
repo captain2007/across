@@ -1,4 +1,4 @@
-"use client";
+﻿"use client";
 
 import Link from "next/link";
 import { usePathname } from "next/navigation";
@@ -46,6 +46,14 @@ export function AppShell({
       badge: unreadNotifications,
     },
     { href: "/profile", label: "Profile", icon: User, badge: 0 },
+  ];
+
+  const mobileNavItems = [
+    ...navItems,
+    { href: "/settings", label: "Settings", icon: Settings, badge: 0 },
+    ...(isAdmin
+      ? [{ href: "/admin", label: "Admin", icon: ShieldCheck, badge: 0 }]
+      : []),
   ];
 
   return (
@@ -144,7 +152,7 @@ export function AppShell({
           className="safe-bottom fixed inset-x-0 bottom-0 z-40 flex border-t border-border bg-card/95 backdrop-blur md:hidden"
           aria-label="Mobile navigation"
         >
-          {navItems.map((item) => {
+          {mobileNavItems.map((item) => {
             const Icon = item.icon;
             const active =
               pathname === item.href || pathname.startsWith(`${item.href}/`);
@@ -153,14 +161,14 @@ export function AppShell({
                 key={item.href}
                 href={item.href}
                 className={cn(
-                  "relative flex flex-1 flex-col items-center justify-center gap-0.5 py-2.5 text-[10px] font-medium",
+                  "relative flex min-w-0 flex-1 flex-col items-center justify-center gap-0.5 px-1 py-2.5 text-[10px] font-medium",
                   active ? "text-primary" : "text-muted-foreground"
                 )}
               >
-                <Icon className="h-5 w-5" />
-                <span>{item.label}</span>
+                <Icon className="h-5 w-5 shrink-0" />
+                <span className="truncate">{item.label}</span>
                 {item.badge > 0 && (
-                  <span className="absolute right-[24%] top-1.5 flex h-4 min-w-[16px] items-center justify-center rounded-full bg-primary px-1 text-[9px] font-semibold text-primary-foreground">
+                  <span className="absolute right-[18%] top-1.5 flex h-4 min-w-[16px] items-center justify-center rounded-full bg-primary px-1 text-[9px] font-semibold text-primary-foreground">
                     {item.badge > 9 ? "9+" : item.badge}
                   </span>
                 )}
