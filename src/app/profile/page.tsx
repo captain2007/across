@@ -1,8 +1,11 @@
-"use client";
+﻿"use client";
 
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Camera, Loader2, Save } from "lucide-react";
+import Link from "next/link";
+import { useRouter } from "next/navigation";
+import { Camera, Loader2, LogOut, Save, ShieldCheck, Trash2 } from "lucide-react";
 import { AppShell } from "@/components/layout/AppShell";
+import { useTheme } from "@/components/theme-provider";
 import { Avatar } from "@/components/ui/avatar";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -15,7 +18,9 @@ import type { Profile, ProfileVisibility } from "@/types/database";
 const AVATARS_BUCKET = process.env.NEXT_PUBLIC_AVATARS_BUCKET || "across-avatars";
 
 export default function ProfilePage() {
+  const router = useRouter();
   const supabase = useMemo(() => createClient(), []);
+  const { theme, setTheme } = useTheme();
   const fileRef = useRef<HTMLInputElement | null>(null);
 
   const [profile, setProfile] = useState<Profile | null>(null);
@@ -26,6 +31,7 @@ export default function ProfilePage() {
   const [visibility, setVisibility] = useState<ProfileVisibility>("everyone");
   const [saving, setSaving] = useState(false);
   const [uploadingAvatar, setUploadingAvatar] = useState(false);
+  const [deleting, setDeleting] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
 
   useEffect(() => {
@@ -114,6 +120,35 @@ export default function ProfilePage() {
       setMessage("Profile saved.");
     } finally {
       setSaving(false);
+    }
+  }
+
+  async function handleLogout() {
+    if (profile) {
+      await supabase
+        .from("profiles")
+        .update({ is_online: false, last_seen: new Date().toISOString() })
+        .eq("id", profile.id);
+    }
+    await supabase.auth.signOut();
+    router.push("/auth/login");
+    router.refresh();
+  }
+
+  async function handleDeleteAccount() {
+    const confirmed = window.confirm(
+      "Permanently delete your ACROSS account and messages? This cannot be undone."
+    );
+    if (!confirmed) return;
+    setDeleting(true);
+    try {
+      const res = await fetch("/api/account/delete", { method: "POST" });
+      if (res.ok) {
+        await supabase.auth.signOut();
+        router.push("/");
+      }
+    } finally {
+      setDeleting(false);
     }
   }
 
@@ -249,6 +284,54 @@ export default function ProfilePage() {
               Save changes
             </Button>
           </form>
+
+          {/* Settings moved cleanly to the bottom of Profile */}
+          <div className="space-y-4 rounded-2xl border border-border bg-card p-5">
+            <h2 className="text-base font-semibold tracking-tight">Settings</h2>
+
+            <div className="space-y-2">
+              <p className="text-xs font-medium text-muted-foreground">Appearance</p>
+              <div className="flex flex-wrap gap-2">
+                {(["light", "dark", "system"] as const).map((mode) => (
+                  <Button
+                    key={mode}
+                    type="button"
+                    variant={theme === mode ? "default" : "outline"}
+                    size="sm"
+                    onClick={() => setTheme(mode)}
+                    className="capitalize"
+                  >
+                    {mode}
+                  </Button>
+                ))}
+              </div>
+            </div>
+
+            {profile?.role === "admin" && (
+              <Link href="/admin" className="block">
+                <Button type="button" variant="secondary" className="w-full justify-start">
+                  <ShieldCheck className="h-4 w-4" />
+                  Open Admin Dashboard
+                </Button>
+              </Link>
+            )}
+
+            <div className="flex flex-wrap gap-3 border-t border-border pt-4">
+              <Button type="button" variant="outline" onClick={handleLogout}>
+                <LogOut className="h-4 w-4" />
+                Sign out
+              </Button>
+              <Button
+                type="button"
+                variant="destructive"
+                onClick={handleDeleteAccount}
+                disabled={deleting}
+              >
+                <Trash2 className="h-4 w-4" />
+                {deleting ? "Deleting…" : "Delete account"}
+              </Button>
+            </div>
+          </div>
         </div>
       </div>
     </AppShell>
